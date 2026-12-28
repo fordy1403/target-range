@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Target Range VR</title>
+<style>
+  body { margin:0; overflow:hidden; background:#14213d; font-family:system-ui,sans-serif; }
+  #enter { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); padding:16px 28px;
+    font:700 18px system-ui,sans-serif; border:0; border-radius:8px; background:#ffb703; color:#14213d; cursor:pointer; }
+  #enter:disabled { background:#cbd5e1; cursor:default; }
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script>
+</head>
+<body>
+<button id="enter" disabled>VR not available here (click to shoot)</button>
+<script type="module">
+import * as THREE from 'three';
+
+const ROUND_SECONDS = 30;   // change these to tweak the game
+const TARGET_COUNT = 5;
+const TARGET_SIZE = 0.3;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#14213d');
+const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 1.6, 0);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight('#ffffff', '#334155', 3));
+scene.add(new THREE.GridHelper(30, 30, '#ffb703', '#475569'));
+
+// Scoreboard
+const canvas = document.createElement('canvas');
+canvas.width = 1024; canvas.height = 256;
+const ctx = canvas.getContext('2d');
+const texture = new THREE.CanvasTexture(canvas);
+const board = new THREE.Mesh(new THREE.PlaneGeometry(4, 1), new THREE.MeshBasicMaterial({ map: texture }));
+board.position.set(0, 3.2, -7);
+scene.add(board);
+
+let score = 0, best = 0, timeLeft = 0, endedAt = -9999, shown = '';
+
+function drawBoard() {
+  const top = timeLeft > 0 ? `Score ${score}   Time ${Math.ceil(timeLeft)}` : `Score ${score}   Best ${best}`;
+  const bottom = timeLeft > 0 ? 'Shoot the targets' : 'Pull the trigger to start';
+  if (top + bottom === shown) return;
+  shown = top + bottom;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 1024, 256);
+  ctx.fillStyle = '#fff'; ctx.textAlign = 'center';
+  ctx.font = 'bold 90px sans-serif'; ctx.fillText(top, 512, 115);
+  ctx.font = '55px sans-serif'; ctx.fillText(bottom, 512, 205);
+  texture.needsUpdate = true;
+}
+
+// Targets
+const targets = [];
+const ball = new THREE.SphereGeometry(TARGET_SIZE, 24, 16);
+function newDirection(t) {
+  t.userData.velocity = new THREE.Vector3(Math.random() - 0.5, (Math.random() - 0.5) * 0.6, 0);
+}
+function move(t, dt, speed) {
+  const p = t.position, v = t.userData.velocity;
+  p.addScaledVector(v, dt * speed);
+  if (Math.abs(p.x) > 4) { p.x = Math.sign(p.x) * 4; v.x *= -1; }
+  if (p.y < 0.8 || p.y > 2.8) { p.y = THREE.MathUtils.clamp(p.y, 0.8, 2.8); v.y *= -1; }
+}
+function place(t) {
+  t.position.set((Math.random() - 0.5) * 8, 0.8 + Math.random() * 2, -4 - Math.random() * 4);
+}
+for (let i = 0; i < TARGET_COUNT; i++) {
+  const t = new THREE.Mesh(ball, new THREE.MeshStandardMaterial({ color: '#fb5607' }));
+  place(t); newDirection(t); scene.add(t); targets.push(t);
+}
+
+// Gold bonus target
+const gold = new THREE.Mesh(new THREE.SphereGeometry(0.16, 24, 16),
+  new THREE.MeshStandardMaterial({ color: '#ffd60a', emissive: '#806000' }));
+let goldWait = 5, goldLeft = 0;
+function hideGold() {
+  scene.remove(gold);
+  const i = targets.indexOf(gold);
+  if (i >= 0) targets.splice(i, 1);
+  goldLeft = 0;
+  goldWait = 4 + Math.random() * 4;
+}
+function showGold() {
+  place(gold); newDirection(gold); scene.add(gold); targets.push(gold);
+  goldLeft = 3;
+  beep(900, 1500, 0.25, 'sine');
+}
+
+// Sounds are made in code, so no audio files are needed
+let audio;
+function beep(from, to, length, type) {
+  if (!audio) return;
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+  o.type = type;
+  o.frequency.setValueAtTime(from, t);
+  o.frequency.exponentialRampToValueAtTime(to, t + length);
+  g.gain.setValueAtTime(0.12, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + length);
+  o.connect(g).connect(audio.destination);
+  o.start(t); o.stop(t + length);
+}
+function startAudio() { audio ??= new AudioContext(); audio.resume(); }
+function buzz(c, strength, ms) { c?.userData.gamepad?.hapticActuators?.[0]?.pulse(strength, ms); }
+
+// Arena: walls and glowing posts
+function box(w, h, d, x, y, z, color, glow = '#000000') {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d),
+    new THREE.MeshStandardMaterial({ color, emissive: glow }));
+  m.position.set(x, y, z);
+  scene.add(m);
+}
+box(12, 4.5, 0.2, 0, 2.25, -10, '#27364f');
+for (const x of [-6, 6]) {
+  box(0.2, 1.2, 12, x, 0.6, -4, '#3a4a68');
+  for (const z of [-2, -6, -10]) box(0.15, 3, 0.15, x, 1.5, z, '#8ecae6', '#205070');
+}
+
+// Shooting
+const raycaster = new THREE.Raycaster();
+function shoot(controller) {
+  beep(600, 100, 0.12, 'sawtooth');
+  buzz(controller, 0.4, 40);
+  const now = performance.now();
+  if (timeLeft <= 0) {
+    if (now - endedAt > 1500) { score = 0; timeLeft = ROUND_SECONDS; }
+    return;
+  }
+  const hit = raycaster.intersectObjects(targets)[0];
+  if (!hit) return;
+  buzz(controller, 1, 90);
+  if (hit.object === gold) { score += 5; beep(800, 1800, 0.3, 'square'); hideGold(); }
+  else { score++; beep(300, 900, 0.1, 'sine'); place(hit.object); newDirection(hit.object); }
+}
+
+// Controllers with a small blaster and aiming line
+for (let i = 0; i < 2; i++) {
+  const c = renderer.xr.getController(i);
+  const blaster = new THREE.Group();
+  const part = (geometry, color, y, z, tilt = 0) => {
+    const m = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color }));
+    m.position.set(0, y, z); m.rotation.x = tilt; blaster.add(m);
+  };
+  part(new THREE.BoxGeometry(0.05, 0.06, 0.18), '#8ecae6', 0, -0.02);          // body
+  part(new THREE.CylinderGeometry(0.018, 0.018, 0.14, 16), '#e2e8f0', 0.008, -0.17, Math.PI / 2); // barrel
+  part(new THREE.TorusGeometry(0.022, 0.006, 8, 20), '#ffb703', 0.008, -0.24); // muzzle
+  part(new THREE.BoxGeometry(0.035, 0.11, 0.045), '#334155', -0.07, 0.04, -0.3); // grip
+  part(new THREE.BoxGeometry(0.01, 0.02, 0.03), '#fb5607', 0.042, -0.06);      // sight
+  c.addEventListener('connected', e => c.userData.gamepad = e.data.gamepad);
+  const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(
+    [new THREE.Vector3(), new THREE.Vector3(0, 0, -8)]));
+  c.add(blaster, line);
+  c.addEventListener('selectstart', () => {
+    const origin = new THREE.Vector3().setFromMatrixPosition(c.matrixWorld);
+    const direction = new THREE.Vector3(0, 0, -1).applyQuaternion(c.getWorldQuaternion(new THREE.Quaternion()));
+    raycaster.set(origin, direction);
+    shoot(c);
+  });
+  scene.add(c);
+}
+
+// Mouse or tap, for testing without a headset
+renderer.domElement.addEventListener('pointerdown', e => {
+  startAudio();
+  raycaster.setFromCamera(new THREE.Vector2(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1), camera);
+  shoot();
+});
+
+const button = document.getElementById('enter');
+navigator.xr?.isSessionSupported('immersive-vr').then(ok => {
+  if (!ok) return;
+  button.disabled = false;
+  button.textContent = 'Enter VR';
+  button.onclick = async () => {
+    startAudio();
+    const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] });
+    button.hidden = true;
+    session.addEventListener('end', () => button.hidden = false);
+    await renderer.xr.setSession(session);
+  };
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = clock.getDelta();
+  if (timeLeft > 0) {
+    timeLeft -= dt;
+    if (timeLeft <= 0) { best = Math.max(best, score); endedAt = performance.now(); }
+  }
+  if (timeLeft > 0) {
+    const speed = Math.min(1 + score * 0.08, 3.5);
+    for (const t of targets) move(t, dt, t === gold ? speed * 2 : speed);
+    if (goldLeft > 0) { goldLeft -= dt; if (goldLeft <= 0) hideGold(); }
+    else { goldWait -= dt; if (goldWait <= 0) showGold(); }
+  } else if (goldLeft > 0) hideGold();
+  drawBoard();
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
